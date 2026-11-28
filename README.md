@@ -1,5 +1,7 @@
 # NoFlagSecure
 
+> 下载：[最新版本](https://github.com/shushengfengliu/NoFlagSecure/releases/latest)
+
 一个 LSPosed 模块。**让系统截屏、系统录屏、`screencap` 在那些"截出来是白的"应用里正常工作。**
 
 不另存图片，不做屏幕录制，不改分辨率——它只做一件事：把应用用来挡截屏的那几个标志位改成关。
