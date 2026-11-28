@@ -1,0 +1,28 @@
+# Build output
+build/
+app/build/
+*.apk
+*.idsig
+*.dex
+*.class
+*.jar
+
+# 只保留当前发布版的 APK，旧构建不进仓库
+!dist/NoFlagSecure-v1.0.0.apk
+dist/archive/
+
+# Keystore —— 绝对不要提交
+*.keystore
+*.jks
+*.ks
+keystore.properties
+
+# IDE
+.idea/
+*.iml
+.vscode/
+local.properties
+
+# OS
+.DS_Store
+Thumbs.db
