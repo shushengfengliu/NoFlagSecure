@@ -22,6 +22,10 @@ import android.widget.TextView;
 /**
  * 模块设置界面。纯代码构建：构建链只有 aapt2 + javac，没有 AndroidX，也不写 layout xml。
  *
+ * 结构只有三块：模式选择、模式内可关的能力、当前模式说明。
+ * 系统侧能力不单独成卡，按危险程度归到三个模式里——免得出现“系统侧开了、应用侧没拆”
+ * 这种用户无法判断的组合。
+ *
  * 三个模式是能力叠加（简单 ⊂ 通用 ⊂ 实验），不是三套独立代码，出问题可以逐层退回。
  * 不用 RadioGroup —— 它只认直接子 RadioButton，而我们每个选项下面要跟一行说明，
  * 所以自己管互斥。
@@ -39,13 +43,13 @@ public class SettingsActivity extends Activity {
     private int mode;
     private boolean slider;
     private boolean button;
+    private boolean record;
 
     private TextView descView;
     private LinearLayout switchCard;
-    private View boxButton;
-    private View boxSlider;
     private Switch swButton;
     private Switch swSlider;
+    private Switch swRecord;
     private final RadioButton[] radios = new RadioButton[3];
 
     @Override
@@ -55,6 +59,7 @@ public class SettingsActivity extends Activity {
         mode = sp.getInt(Config.KEY_MODE, Config.MODE_SIMPLE);
         slider = sp.getBoolean(Config.KEY_SLIDER, false);
         button = sp.getBoolean(Config.KEY_BUTTON, false);
+        record = sp.getBoolean(Config.KEY_RECORD, false);
         setContentView(build());
         syncUi();
     }
@@ -90,15 +95,16 @@ public class SettingsActivity extends Activity {
         LinearLayout card1 = card();
         card1.addView(header("工作模式"));
         radios[0] = radio(Config.MODE_SIMPLE, "简单模式", "只解限制，不碰界面（推荐日常）");
-        radios[1] = radio(Config.MODE_GENERAL, "通用模式", "加上圆点截图按钮与三段式快门");
+        radios[1] = radio(Config.MODE_GENERAL, "通用模式", "加上圆点截图与三段式快门");
         radios[2] = radio(Config.MODE_EXPERIMENT, "实验模式", "所有手段全开，副作用最大");
         for (RadioButton r : radios) card1.addView(r);
         root.addView(card1);
 
-        // ---- 卡片二：子开关 ----
+        // ---- 卡片二：模式内的能力开关 ----
         switchCard = card();
         switchCard.addView(header("通用模式的能力开关"));
-        boxButton = toggle("显示截图圆点",
+
+        View boxButton = toggle("显示截图圆点",
                 "屏幕右下角浮一个「截」字圆点，点一下把当前界面画成图存进相册（不经过系统截屏）",
                 button, new CompoundButton.OnCheckedChangeListener() {
                     @Override public void onCheckedChanged(CompoundButton v, boolean c) {
@@ -108,7 +114,7 @@ public class SettingsActivity extends Activity {
         switchCard.addView(boxButton);
         swButton = (Switch) boxButton.getTag();
 
-        boxSlider = toggle("三段式静音键截屏",
+        View boxSlider = toggle("三段式静音键截屏",
                 "拨到静音档立刻截一张（一加 / OPPO 左侧滑块），一次拨动只出一张",
                 slider, new CompoundButton.OnCheckedChangeListener() {
                     @Override public void onCheckedChanged(CompoundButton v, boolean c) {
@@ -117,6 +123,25 @@ public class SettingsActivity extends Activity {
                 });
         switchCard.addView(boxSlider);
         swSlider = (Switch) boxSlider.getTag();
+
+        View boxRecord = toggle("录屏放行",
+                "把 MediaProjection 用的虚拟屏标成安全屏，录屏才能拿到原本被保护的内容。系统侧能力，需勾「系统框架」。",
+                record, new CompoundButton.OnCheckedChangeListener() {
+                    @Override public void onCheckedChanged(CompoundButton v, boolean c) {
+                        record = c; save(); syncUi();
+                    }
+                });
+        switchCard.addView(boxRecord);
+        swRecord = (Switch) boxRecord.getTag();
+
+        TextView switchNote = new TextView(this);
+        switchNote.setText("以上三项从通用模式开始生效，简单模式下不会加载。");
+        switchNote.setTextColor(SUB);
+        switchNote.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        switchNote.setPadding(0, dp(2), 0, dp(2));
+        switchNote.setLineSpacing(dp(2), 1f);
+        switchCard.addView(switchNote);
+
         root.addView(switchCard);
 
         // ---- 卡片三：说明 ----
@@ -130,7 +155,7 @@ public class SettingsActivity extends Activity {
         root.addView(card3);
 
         TextView tip = new TextView(this);
-        tip.setText("设置立即保存。已被注入的应用需要强制停止后重新打开，才会加载新配置。");
+        tip.setText("设置立即保存。已被注入的应用需要强制停止后重新打开，才会加载新配置；系统侧的能力需要重启手机。");
         tip.setTextColor(SUB);
         tip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         tip.setPadding(dp(4), dp(16), dp(4), 0);
@@ -188,8 +213,8 @@ public class SettingsActivity extends Activity {
         return rb;
     }
 
-    private LinearLayout toggle(String title, String subline, boolean checked,
-                                CompoundButton.OnCheckedChangeListener l) {
+    private View toggle(String title, String subline, boolean checked,
+                        CompoundButton.OnCheckedChangeListener l) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
 
@@ -225,8 +250,10 @@ public class SettingsActivity extends Activity {
         switchCard.setAlpha(enabled ? 1f : 0.45f);
         swButton.setEnabled(enabled);
         swSlider.setEnabled(enabled);
+        swRecord.setEnabled(enabled);
 
-        descView.setText(Config.describe(mode, enabled && slider, enabled && button));
+        descView.setText(Config.describe(mode,
+                enabled && slider, enabled && button, enabled && record));
     }
 
     private void save() {
@@ -234,6 +261,7 @@ public class SettingsActivity extends Activity {
                 .putInt(Config.KEY_MODE, mode)
                 .putBoolean(Config.KEY_SLIDER, slider)
                 .putBoolean(Config.KEY_BUTTON, button)
+                .putBoolean(Config.KEY_RECORD, record)
                 .apply();
     }
 

@@ -23,7 +23,7 @@
             android:value="true" />
         <meta-data
             android:name="xposeddescription"
-            android:value="解除应用防截屏限制：FLAG_SECURE / setSecure / setSkipScreenshot / setProtected" />
+            android:value="解除应用防截屏限制：FLAG_SECURE / setSecure / setSkipScreenshot / setProtected，并拦截截屏与录屏检测" />
         <meta-data
             android:name="xposedminversion"
             android:value="93" />

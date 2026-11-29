@@ -1,7 +1,5 @@
 # NoFlagSecure
 
-> 下载：[最新版本](https://github.com/shushengfengliu/NoFlagSecure/releases/latest)
-
 一个 LSPosed 模块。**让系统截屏、系统录屏、`screencap` 在那些"截出来是白的"应用里正常工作。**
 
 不另存图片，不做屏幕录制，不改分辨率——它只做一件事：把应用用来挡截屏的那几个标志位改成关。
@@ -10,7 +8,8 @@
 应用想设标志  →  NoFlagSecure 拦下并改为 false  →  系统截屏拿到真实画面
 ```
 
-> 状态：`v1.0.0`，Android 14+ / LSPosed，在一加 17（Android 17 / ColorOS）实机验证。
+> 状态：`v2.0.1`。应用侧能力 Android 9+ 可用；系统侧能力（检测拦截 / 录屏放行）需 Android 12+。
+> v1 在一加 17（Android 17 / ColorOS）实机验证过，v2 的系统侧部分尚未实机回归。
 
 ---
 
@@ -41,20 +40,75 @@
 
 | | 简单（默认） | 通用 | 实验 |
 |---|---|---|---|
-| **做什么** | 窗口 `FLAG_SECURE` + `setSecure`（4 个入口）+ `setSkipScreenshot`（2 个入口）+ `setProtected`（3 个入口） | 简单 + 圆点「截」按钮 + 三段式静音键（各自可关）+ `setContentSensitivity` | 通用 + `setZOrderOnTop(true)→false` + 全窗口巡逻（800 ms × 30 次） |
-| **适合** | 日常使用。**界面与原生完全一致**，看不出模块存在 | 目标应用用了合成器层面的手段，系统截屏仍拿不到画面时，用自绘图片兜底 | 上述都没用时的最后一搏 |
-| **风险** | 最低。不改任何显示属性，不注入 View | 圆点是真实 View，会被系统截屏/录屏拍进去；极少数应用会检测多出来的 View；滑块在游戏中可能误触 | 最高。悬浮 `SurfaceView`（相机预览、悬浮播放器、部分游戏）可能被遮挡或黑块 |
+| **应用侧** | 窗口 `FLAG_SECURE` + `setSecure`（4 个入口）+ `setSkipScreenshot`（2 个入口）+ `setProtected`（3 个入口） | 简单 + 圆点「截」按钮 + 三段式静音键 + `setContentSensitivity` | 通用 + `setZOrderOnTop(true)→false` + 全窗口巡逻（800 ms × 30 次） |
+| **系统侧** | 清窗口标志、放行窗口 secure 判定、挡掉截屏 / 录屏检测回调 | 简单 + （可选）录屏放行 | 通用 + 截屏管线放行 |
+| **适合** | 日常使用。**界面与原生完全一致**，看不出模块存在 | 目标应用用了合成器层面的手段，系统截屏仍拿不到画面时，用自绘图片兜底；或需要录屏 | 上述都没用时的最后一搏 |
+| **风险** | 最低。不改任何显示属性，不注入 View | 圆点是真实 View，会被系统截屏/录屏拍进去；极少数应用会检测多出来的 View；滑块在游戏中可能误触；录屏放行会让虚拟屏变成安全屏，少数 ROM 上录屏行为会变 | 最高。悬浮 `SurfaceView`（相机预览、悬浮播放器、部分游戏）可能被遮挡或黑块；截屏管线放行作用于整台设备，银行界面同样能被录到 |
 | **开销** | 窗口创建/切换时写几次属性，无常驻线程、无常驻监听 | 每个前台界面多 1 个 View；每进程多 2 个监听 | 每次 `onResume` 起 24 秒的主线程遍历 |
 
 **建议顺序**：先简单模式 + 系统截屏试一次。通了就停在这里——它没有任何副作用。不通再往上升。
 
 ---
 
+## 系统侧能力（v2 新增）
+
+前面的应用侧 hook 只在**被勾选的应用进程**里工作，只能改“这个应用自己设的限制”。v2 把 system_server 那一侧也接上了——**但不再单独给开关**，而是按危险程度并进三个模式里。
+
+原因是：应用侧和系统侧分开开关，会出现“系统侧放行了、应用侧没拆”这种用户没法判断的组合。现在只要选一个模式，两侧就是配套的。
+
+| 能力 | 归属 | 做什么 | 代价 |
+|---|---|---|---|
+| 挡截屏 / 录屏检测 | **所有模式** | 拦掉 `registerScreenCaptureObserver`（A14+）、`registerScreenRecordingCallback`（A15+），应用收不到“有人正在截我” | 无。只挡官方回调，挡不住应用自己的探测手段 |
+| 录屏放行 | 通用起，**开关控制，默认关** | 把 MediaProjection 用的虚拟屏标成 secure，录屏才拿得到原本被保护的内容 | 少数 ROM 上虚拟屏行为会变，需实测 |
+| 截屏管线放行 | **仅实验模式** | 兜底：让截屏请求把**残留**的 secure 层也带上 | 作用于整台设备，拿不到请求者包名 |
+
+最后一项为什么只放在实验模式、也不做成“按应用”：
+
+> 这一层在 `ScreenCapture.CaptureArgs` 里只有捕获参数，没有“谁在请求截图”。按包名放行在这里做不到——这是设计限制，不是没实现。开了之后，残留的银行 secure 界面同样会被任何有录屏权限的应用录到。
+
+系统侧还需要在 LSPosed 里勾选**系统框架**（`android`）才会加载；不勾就只有应用侧能力，模式选择本身不受影响。系统侧还会顺带做 OEM 适配（HyperOS / One UI / ColorOS 的私有判定方法），挂不上就静默跳过，不影响主流程。
+
+界面上只有三块：模式选择、模式内的能力开关、当前模式说明——系统侧能力不出现在开关列表里，选了模式就一并带上。
+
+---
+
+## 怎么自测（没有现成的防截屏应用也能验）
+
+`probe/` 是一个截图靶子，13 KB，和主模块用同一个签名，可以共存：
+
+```sh
+SDK=~/Android/Sdk KEYSTORE=~/nfs.ks ./probe/build.sh
+```
+
+装好后打开，点「切换防护手段」循环六档，每档截一张对比：
+
+| 档位 | 手段 | 期望（模块生效时） |
+|---|---|---|
+| 0 | 无防护 | 青绿底 + 黑字 PROBE |
+| 1 | `FLAG_SECURE` | 同上（不生效时应该是白/黑） |
+| 2 | `SurfaceView.setSecure(true)` | 同上 |
+| 3 | `Transaction.setSkipScreenshot(true)` | 同上 —— 这就是最早让我们绕了十几轮的那一种 |
+| 4 | `Transaction.setProtected(true)` | 同上（部分机型即使解开也是黑帧，属正常） |
+| 5 | `View.setContentSensitivity(SENSITIVE)` | 同上，但**需要「通用模式」以上**，简单模式不处理这一项 |
+
+判定很直接：**青绿底能截到 = 限制被解除；纯白或纯黑 = 还挡着**。第 0 档先截一张做基线，确认“能截到长什么样”，再往上切换。
+
+两种截图方式都行：按键/三指，或者 `su -c 'screencap -p /sdcard/p.png'`（后者更适合反复对比，不受手抖影响）。
+
+**截屏检测那一项没法用靶子测**：`ScreenCaptureObserver` 是 `@SystemApi`，普通应用注册不了。它只能从日志确认 hook 挂上了：
+
+```sh
+su -c 'logcat -d -b all -s NoFlagSecure | grep "registerScreenCapture"'
+```
+
+---
+
 ## 安装
 
 1. 手机已装 **LSPosed**（Zygisk 或 Riru 均可，API ≥ 93）
-2. 安装 `NoFlagSecure-v1.0.0.apk`
-3. LSPosed 里启用模块，**作用域勾选目标应用**（不要全选，见下文「保留名单」）
+2. 安装 `NoFlagSecure-v2.0.1.apk`
+3. LSPosed 里启用模块，作用域勾两类：**目标应用** + **系统框架**（`android`）。只想用应用侧能力，可以不勾系统框架
+   - 想让 ColorOS / MIUI / One UI 自带截屏也生效，再把 `com.android.systemui`、`com.oplus.screenshot`、`com.miui.screenshot` 一并勾上
 4. 打开桌面上的 NoFlagSecure 图标，选模式
 5. **强制停止目标应用，再重新打开** —— 模块在进程启动时注入，不重启进程跑的还是旧代码
 
@@ -123,17 +177,24 @@ Bitwarden / LastPass / 1Password / 1Password(agilebits)
 ## 工作原理
 
 ```
-应用进程                          system_server
-─────────                          ─────────────
-Window.addFlags/setFlags
-SurfaceView.setSecure          →   WindowState.mAttrs.flags 清 SECURE 位
-SurfaceControl$Builder.setSecure
-SurfaceControl$Transaction.setSecure
-SurfaceControl$Builder.setSkipScreenshot   ← Android 14，白屏主因
-SurfaceControl$Transaction.setSkipScreenshot
-SurfaceControl$Builder/Transaction/SurfaceControl.setProtected
-View.setContentSensitivity                  ← Android 15
-SurfaceView.setZOrderOnTop                  ← 仅实验模式
+应用进程                                system_server
+─────────                                ─────────────
+Window.addFlags / setFlags
+SurfaceView.setSecure                 →  WindowState.mAttrs.flags 清 SECURE 位
+SurfaceControl$Builder.setSecure         WindowState.isSecureLocked() → false
+SurfaceControl$Transaction.setSecure     WindowState 反优化（防内联，v2）
+SurfaceControl$Builder.setSkipScreenshot
+SurfaceControl$Transaction.setSkipScreenshot   ← Android 14，白屏主因
+setProtected（Builder / Transaction / SC）
+View.setContentSensitivity                     ← Android 15
+SurfaceView.setZOrderOnTop                     ← 仅实验模式
+
+                                          ScreenCapture.nativeCapture* 带上安全层（开关）
+                                          ScreenshotHardwareBuffer.containsSecureLayers → false
+                                          DisplayControl / VirtualDisplayAdapter 强制 secure（开关）
+                                          ATMS.registerScreenCaptureObserver → 不注册（开关）
+                                          WMS.registerScreenRecordingCallback → 不注册（开关）
+                                          OEM：HyperOS / One UI / ColorOS 私有判定放行
 ```
 
 全部是 `beforeHookedMethod` 改参数后放行，不吞方法、不改返回值，所以应用侧行为完全正常。
@@ -193,7 +254,12 @@ com.you.noflagsecure.MainHook
 
 ---
 
-## 参考
+## 参考与致谢
+
+系统侧的实现思路来自这两个项目，本模块是独立重写（旧 Xposed API，带白名单与开关分层），逻辑对应但代码不共用：
+
+- [LSPosed/DisableFlagSecure](https://github.com/LSPosed/DisableFlagSecure) —— GPL-3.0。`WindowState` 反优化、截屏管线放行、检测回调拦截、OEM 适配的出处
+- [veeti/DisableFlagSecure](https://github.com/veeti/DisableFlagSecure) —— Apache-2.0。2014 年的原版，`Window.setFlags` + `SurfaceView.setSecure` 两个 hook
 
 - [Android 14 `SurfaceControl#setSkipScreenshot`](https://developer.android.com/reference/android/view/SurfaceControl#setSkipScreenshot(android.view.SurfaceControl,%20boolean)) —— 官方文档对这个 API 的描述只有一句「不进入截图」，没有说明它同时影响 `MediaProjection`
 - [AOSP `SurfaceFlinger` capture 路径](https://cs.android.com/android/platform/superproject/main/+/main:frameworks/native/services/surfaceflinger/SurfaceFlinger.cpp) —— `CaptureArgs.LayerFilter` 的过滤逻辑

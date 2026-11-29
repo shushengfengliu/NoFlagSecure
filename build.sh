@@ -26,8 +26,8 @@ ANDROID_JAR="$(ls -1 "$SDK"/platforms/*/android.jar 2>/dev/null | sort -V | tail
 XPOSED_JAR="${XPOSED_JAR:-}"
 B="$ROOT/build"
 OUT_DIR="$ROOT/dist"
-VERSION_NAME="1.0.0"
-VERSION_CODE=1000
+VERSION_NAME="2.0.1"
+VERSION_CODE=2001
 OUT="$OUT_DIR/NoFlagSecure-v$VERSION_NAME"
 
 die() { echo "错误: $*" >&2; exit 1; }

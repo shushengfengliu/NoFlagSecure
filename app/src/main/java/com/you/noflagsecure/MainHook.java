@@ -36,7 +36,7 @@ public class MainHook implements IXposedHookLoadPackage {
             "com.bitwarden", "com.lastpass", "com.onepassword", "com.agilebits",
     };
 
-    private static boolean keep(String pkg) {
+    static boolean keep(String pkg) {
         if (pkg == null) return true;
         for (String p : KEEP) {
             if (pkg.equals(p) || pkg.startsWith(p + ".")) return true;
@@ -55,8 +55,17 @@ public class MainHook implements IXposedHookLoadPackage {
         // 自己的设置界面不注入，否则界面里也会被塞「截」圆点
         if (Config.PKG.equals(lp.packageName)) return;
 
+        // system_server：窗口判定、截屏管线、录屏虚拟屏、检测回调、OEM 判定
         if ("android".equals(lp.packageName)) {
-            hookSystemServer(lp.classLoader);
+            CFG = Config.read();
+            SysHooks.install(lp.classLoader, CFG);
+            return;
+        }
+
+        // SystemUI 和各家截屏 App：截图动作在它们自己进程里发生，也要挂一遍
+        if (SysHooks.isOemProcess(lp.packageName)) {
+            CFG = Config.read();
+            SysHooks.installOemApp(lp.classLoader, lp.packageName, CFG);
             return;
         }
 
@@ -578,95 +587,6 @@ public class MainHook implements IXposedHookLoadPackage {
             logOnce("unsecureSC ok");
         } catch (Throwable t) {
             logOnce("unsecureSC fail " + t.getClass().getSimpleName());
-        }
-    }
-
-    // ---------------- system_server ----------------
-
-    private void hookSystemServer(ClassLoader cl) {
-        // 10. WMS 的三个入口，before + after 各清一次
-        //     注意：参数是 WindowState 而不是 LayoutParams，flags 藏在它的 mAttrs 里，
-        //     之前的 stripParamArgs 只认 LayoutParams，所以 system_server 侧一次都没清到。
-        try {
-            Class<?> wms = Class.forName("com.android.server.wm.WindowManagerService", false, cl);
-            for (String m : new String[]{"addWindow", "relayoutWindow", "setWindowFlags"}) {
-                try {
-                    XposedBridge.hookAllMethods(wms, m, new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam p) {
-                            clearWindowArgs(p);
-                        }
-
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam p) {
-                            clearWindowArgs(p);
-                        }
-                    });
-                } catch (Throwable ignored) { }
-            }
-            xlog("wms hooks installed");
-        } catch (Throwable t) {
-            xlog("wms: " + t);
-        }
-
-        // 11. WindowState.isSecureLocked() 直接判 false
-        //     截图链路里判断"这块区域能不能截"最终会落到它身上，比改 flags 更硬
-        try {
-            Class<?> ws = Class.forName("com.android.server.wm.WindowState", false, cl);
-            for (String m : new String[]{"isSecureLocked", "isSecure"}) {
-                try {
-                    XposedBridge.hookAllMethods(ws, m, new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam p) {
-                            // 银行/支付宝/微信这类窗口必须原样保留，否则等于把它们也放开了
-                            if (isKeptWindow(p.thisObject)) return;
-                            p.setResult(Boolean.FALSE);
-                            logOnce("WindowState." + m + " -> false");
-                        }
-                    });
-                } catch (Throwable ignored) { }
-            }
-            xlog("windowstate hooks installed");
-        } catch (Throwable t) {
-            xlog("windowstate: " + t);
-        }
-    }
-
-    /** 参数里如果带 WindowState，就把它的 mAttrs.flags 里的 SECURE 位清掉 */
-    private static void clearWindowArgs(XC_MethodHook.MethodHookParam p) {
-        stripParamArgs(p);
-        for (Object a : p.args) {
-            if (a == null) continue;
-            String cn = a.getClass().getName();
-            if (!cn.equals("com.android.server.wm.WindowState")) continue;
-            if (isKeptWindow(a)) continue;
-            try {
-                WindowManager.LayoutParams wl = attrsOf(a);
-                if (wl != null) {
-                    wl.flags &= ~WindowManager.LayoutParams.FLAG_SECURE;
-                    logOnce("WindowState.mAttrs flag cleared");
-                }
-            } catch (Throwable ignored) { }
-        }
-    }
-
-    private static WindowManager.LayoutParams attrsOf(Object windowState) {
-        try {
-            Field f = windowState.getClass().getDeclaredField("mAttrs");
-            f.setAccessible(true);
-            Object lp = f.get(windowState);
-            if (lp instanceof WindowManager.LayoutParams) return (WindowManager.LayoutParams) lp;
-        } catch (Throwable ignored) { }
-        return null;
-    }
-
-    /** 这个窗口是不是属于保留名单（银行/支付/密码管理器） */
-    private static boolean isKeptWindow(Object windowState) {
-        try {
-            WindowManager.LayoutParams wl = attrsOf(windowState);
-            return wl != null && keep(wl.packageName);
-        } catch (Throwable ignored) {
-            return true;   // 拿不到就当作要保护，宁可不截也不误伤
         }
     }
 
