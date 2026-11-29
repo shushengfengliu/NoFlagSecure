@@ -8,7 +8,7 @@
 应用想设标志  →  NoFlagSecure 拦下并改为 false  →  系统截屏拿到真实画面
 ```
 
-> 状态：`v2.0.1`。应用侧能力 Android 9+ 可用；系统侧能力（检测拦截 / 录屏放行）需 Android 12+。
+> 状态：`v2.1.0`。应用侧能力 Android 9+ 可用；系统侧能力（检测拦截 / 录屏放行）需 Android 12+。
 > v1 在一加 17（Android 17 / ColorOS）实机验证过，v2 的系统侧部分尚未实机回归。
 
 ---
@@ -61,12 +61,15 @@
 | 挡截屏 / 录屏检测 | **所有模式** | 拦掉 `registerScreenCaptureObserver`（A14+）、`registerScreenRecordingCallback`（A15+），应用收不到“有人正在截我” | 无。只挡官方回调，挡不住应用自己的探测手段 |
 | 录屏放行 | 通用起，**开关控制，默认关** | 把 MediaProjection 用的虚拟屏标成 secure，录屏才拿得到原本被保护的内容 | 少数 ROM 上虚拟屏行为会变，需实测 |
 | 截屏管线放行 | **仅实验模式** | 兜底：让截屏请求把**残留**的 secure 层也带上 | 作用于整台设备，拿不到请求者包名 |
+| 建层阶段保护 | 所有模式 | `createSurfaceLocked` / `setInitialSurfaceControlProperties` 调用栈里不改 `isSecureLocked` 的返回值，只放行截屏查询 | 无。避免图层从创建起就不带 secure 标记，减少对投屏 / DRM / 录制通路的连带影响 |
 
 最后一项为什么只放在实验模式、也不做成“按应用”：
 
 > 这一层在 `ScreenCapture.CaptureArgs` 里只有捕获参数，没有“谁在请求截图”。按包名放行在这里做不到——这是设计限制，不是没实现。开了之后，残留的银行 secure 界面同样会被任何有录屏权限的应用录到。
 
 系统侧还需要在 LSPosed 里勾选**系统框架**（`android`）才会加载；不勾就只有应用侧能力，模式选择本身不受影响。系统侧还会顺带做 OEM 适配（HyperOS / One UI / ColorOS 的私有判定方法），挂不上就静默跳过，不影响主流程。
+
+Android 16 起 `CaptureArgs` 的布尔字段换成了 `mSecureContentPolicy` 枚举，代码优先反射读取类里的 `SECURE_CONTENT_POLICY_ALLOW` 常量，读不到才回退——不硬编码数字，因为不同分支里 `1` 的语义并不一致。
 
 界面上只有三块：模式选择、模式内的能力开关、当前模式说明——系统侧能力不出现在开关列表里，选了模式就一并带上。
 
@@ -106,7 +109,7 @@ su -c 'logcat -d -b all -s NoFlagSecure | grep "registerScreenCapture"'
 ## 安装
 
 1. 手机已装 **LSPosed**（Zygisk 或 Riru 均可，API ≥ 93）
-2. 安装 `NoFlagSecure-v2.0.1.apk`
+2. 安装 `NoFlagSecure-v2.1.0.apk`
 3. LSPosed 里启用模块，作用域勾两类：**目标应用** + **系统框架**（`android`）。只想用应用侧能力，可以不勾系统框架
    - 想让 ColorOS / MIUI / One UI 自带截屏也生效，再把 `com.android.systemui`、`com.oplus.screenshot`、`com.miui.screenshot` 一并勾上
 4. 打开桌面上的 NoFlagSecure 图标，选模式

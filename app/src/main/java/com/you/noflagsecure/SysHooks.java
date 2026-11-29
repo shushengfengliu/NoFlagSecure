@@ -92,6 +92,9 @@ final class SysHooks {
             @Override
             protected void afterHookedMethod(MethodHookParam p) {
                 if (HookUtil.isKeptWindow(p.thisObject)) return;
+                // 建层阶段保留原值：此刻返回 false 会让图层从创建起就不带 secure 标记，
+                // 影响的不只是截屏，还有投屏、DRM、录制通路。截屏查询阶段再放开即可。
+                if (inSurfaceCreationCall()) return;
                 p.setResult(Boolean.FALSE);
                 HookUtil.logOnce("WindowState.isSecureLocked -> false");
             }
@@ -140,16 +143,18 @@ final class SysHooks {
         // 版本号不一定对得上（36.0 还是老的），所以三个都试，谁在就用谁。
         Class<?> c = null;
         Field f = null;
-        for (String base : CAPTURE_CLASSES) {
-            Class<?> k = HookUtil.cls(cl, base);
+        String base = null;
+        for (String cand : CAPTURE_CLASSES) {
+            Class<?> k = HookUtil.cls(cl, cand);
             if (k == null) continue;
-            Class<?> argsCls = HookUtil.cls(cl, base + "$CaptureArgs");
+            Class<?> argsCls = HookUtil.cls(cl, cand + "$CaptureArgs");
             if (argsCls == null) continue;
-            Field cand = HookUtil.field(argsCls, "mCaptureSecureLayers");
-            if (cand == null) cand = HookUtil.field(argsCls, "mSecureContentPolicy");
-            if (cand == null) continue;
+            Field field = HookUtil.field(argsCls, "mCaptureSecureLayers");
+            if (field == null) field = HookUtil.field(argsCls, "mSecureContentPolicy");
+            if (field == null) continue;
             c = k;
-            f = cand;
+            f = field;
+            base = cand;
             break;
         }
         if (c == null || f == null) {
@@ -157,19 +162,48 @@ final class SysHooks {
             return;
         }
         final Field field = f;
+        final boolean isBool = (field.getType() == boolean.class);
+        final int allow = isBool ? 0 : securePolicyAllow(HookUtil.cls(cl, base));
         XC_MethodHook cb = new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam p) {
                 if (p.args == null || p.args.length == 0 || p.args[0] == null) return;
                 try {
-                    if (field.getType() == boolean.class) field.setBoolean(p.args[0], true);
-                    else field.setInt(p.args[0], 1);
+                    if (isBool) field.setBoolean(p.args[0], true);
+                    else field.setInt(p.args[0], allow);
                     HookUtil.logOnce("CaptureArgs 包含 secure 层");
                 } catch (Throwable ignored) { }
             }
         };
         HookUtil.hookMethods(c, "nativeCaptureDisplay", cb);
         HookUtil.hookMethods(c, "nativeCaptureLayers", cb);
+    }
+
+    /**
+     * A16 把布尔字段换成了枚举 mSecureContentPolicy。优先读类里的
+     * SECURE_CONTENT_POLICY_ALLOW 常量，读不到才回退 —— 不要硬编码数字，
+     * 不同分支里 1 可能是 SECURE_ONLY，写错只会静默无效。
+     */
+    private static int securePolicyAllow(Class<?> owner) {
+        if (owner != null) {
+            try {
+                return owner.getDeclaredField("SECURE_CONTENT_POLICY_ALLOW").getInt(null);
+            } catch (Throwable ignored) { }
+        }
+        HookUtil.logOnce("SecureContentPolicy 常量缺失，回退 2");
+        return 2;
+    }
+
+    /** 建层调用栈：这几个方法里 isSecureLocked 的返回值会参与图层创建，不能篡改 */
+    private static boolean inSurfaceCreationCall() {
+        StackTraceElement[] st = Thread.currentThread().getStackTrace();
+        for (StackTraceElement e : st) {
+            String m = e.getMethodName();
+            if ("createSurfaceLocked".equals(m) || "setInitialSurfaceControlProperties".equals(m)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -276,7 +310,9 @@ final class SysHooks {
             HookUtil.hookMethods(wms, "registerScreenRecordingCallback", new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam p) {
-                    p.setResult(Boolean.FALSE);
+                    // 这个方法返回 void，setResult 只用来跳过原方法；
+                    // 别传 Boolean.FALSE，类型对不上时部分 LSPosed 版本会记一条警告
+                    p.setResult(null);
                     HookUtil.logOnce("registerScreenRecordingCallback 已挡");
                 }
             });
