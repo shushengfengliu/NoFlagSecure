@@ -10,7 +10,7 @@
 应用想设标志  →  NoFlagSecure 拦下并改为 false  →  系统截屏拿到真实画面
 ```
 
-> 状态：`v1.0.0`，Android 14+ / LSPosed，在一加 17（Android 17 / ColorOS）实机验证。
+> 状态：`v1.1.0`，Android 10+ / LSPosed；system_server 捕获链路已补齐，厂商 ROM 判断点做了安全反射适配。
 
 ---
 
@@ -53,7 +53,7 @@
 ## 安装
 
 1. 手机已装 **LSPosed**（Zygisk 或 Riru 均可，API ≥ 93）
-2. 安装 `NoFlagSecure-v1.0.0.apk`
+2. 安装 `NoFlagSecure-v1.1.0.apk`
 3. LSPosed 里启用模块，**作用域勾选目标应用**（不要全选，见下文「保留名单」）
 4. 打开桌面上的 NoFlagSecure 图标，选模式
 5. **强制停止目标应用，再重新打开** —— 模块在进程启动时注入，不重启进程跑的还是旧代码
@@ -125,18 +125,19 @@ Bitwarden / LastPass / 1Password / 1Password(agilebits)
 ```
 应用进程                          system_server
 ─────────                          ─────────────
-Window.addFlags/setFlags
-SurfaceView.setSecure          →   WindowState.mAttrs.flags 清 SECURE 位
-SurfaceControl$Builder.setSecure
-SurfaceControl$Transaction.setSecure
-SurfaceControl$Builder.setSkipScreenshot   ← Android 14，白屏主因
+Window.addFlags/setFlags          →  WindowState.mAttrs.flags 清 SECURE 位
+WindowManagerImpl.addView          →  WindowState.isSecureLocked 仅在截屏查询阶段放开
+SurfaceView.setSecure              CaptureArgs.mCaptureSecureLayers / mSecureContentPolicy
+SurfaceControl$Builder.setSecure   registerScreenCaptureObserver / RecordingCallback
+SurfaceControl$Transaction.setSecure 被吞掉，避免应用收到 secure 状态回调
+SurfaceControl$Builder.setSkipScreenshot
 SurfaceControl$Transaction.setSkipScreenshot
 SurfaceControl$Builder/Transaction/SurfaceControl.setProtected
-View.setContentSensitivity                  ← Android 15
-SurfaceView.setZOrderOnTop                  ← 仅实验模式
+View.setContentSensitivity
+SurfaceView.setZOrderOnTop       ← 仅实验模式
 ```
 
-全部是 `beforeHookedMethod` 改参数后放行，不吞方法、不改返回值，所以应用侧行为完全正常。
+应用进程侧大多是 `beforeHookedMethod` 改参数后放行；system_server 的捕获参数、观察器注册和厂商判断点会按方法语义改写返回值。保留名单窗口始终不处理。
 
 被 hook 的都是 `@hide` 或公开 API 的现有方法，**不依赖应用的具体实现**。换应用、换版本都不用改代码——只要在 LSPosed 里勾上即可。
 
@@ -165,6 +166,25 @@ com.you.noflagsecure.MainHook
 ```
 
 ---
+
+## 兼容性测试矩阵
+
+发版前建议至少覆盖下面三组入口；每一组都要分别验证系统按键截屏、下拉/三指截屏、MediaProjection 录屏，以及 `screencap` 命令。
+
+| Android | ROM / 机型 | 目标应用类型 | 系统截屏 | 录屏 | screencap | 备注 |
+|---|---|---|---|---|---|---|
+| 14 / 15 | ColorOS / OPlus | 普通 View + SurfaceView | 待填 | 待填 | 待填 | 核对 `OplusScreenCapture$ScreenshotHardwareBuffer` 是否命中 |
+| 13–15 | One UI | 银行以外的普通 App | 待填 | 待填 | 待填 | 核对 `WmScreenshotController.canBeScreenshotTarget` |
+| 13–15 | HyperOS / MIUI | 普通 View + WebView | 待填 | 待填 | 待填 | 核对 `WindowManagerServiceImpl.notAllowCaptureDisplay` |
+
+记录日志时重点看：`INJECTED`、`WindowState.* -> false`、`CaptureArgs.*`、`registerScreenCaptureObserver swallowed`。如果只看到应用进程 Hook、没有 system_server 日志，先检查 LSPosed 作用域是否勾选了系统框架。
+
+## 尚未纳入本次改造的点
+
+- **PixelCopy 兜底**：`View.draw()` 之外再试一次 `PixelCopy.request(Activity, Bitmap, listener, Handler)`；它对独立 Surface 不一定有效，但可作为软件绘制前的备选。
+- **ART 方法反优化**：新版 LSPosed / LibXposed API 才有更稳定的反优化入口；当前传统 Xposed API 下先保留方法 Hook，不伪造调用能力。
+- **虚拟显示安全标志**：`VirtualDisplayAdapter` / `DisplayControl` 的 secure flag 不做无条件翻转，避免影响企业受管屏幕、投屏隔离和 DRM 显示通路。
+- **Native SurfaceControl / HWC**：native 分配、受保护 buffer 和 SurfaceFlinger 私有过滤不在 Java Hook 的可靠覆盖范围内。
 
 ## 已知边界
 
@@ -195,6 +215,6 @@ com.you.noflagsecure.MainHook
 
 ## 参考
 
-- [Android 14 `SurfaceControl#setSkipScreenshot`](https://developer.android.com/reference/android/view/SurfaceControl#setSkipScreenshot(android.view.SurfaceControl,%20boolean)) —— 官方文档对这个 API 的描述只有一句「不进入截图」，没有说明它同时影响 `MediaProjection`
+- [Android 14 `SurfaceControl#setSkipScreenshot`](https://developer.android.com/reference/android/view/SurfaceControl#setSkipScreenshot(android.view.SurfaceControl, boolean)) —— 官方文档对这个 API 的描述只有一句「不进入截图」，没有说明它同时影响 `MediaProjection`
 - [AOSP `SurfaceFlinger` capture 路径](https://cs.android.com/android/platform/superproject/main/+/main:frameworks/native/services/surfaceflinger/SurfaceFlinger.cpp) —— `CaptureArgs.LayerFilter` 的过滤逻辑
 - [LSPosed 开发文档](https://github.com/LSPosed/LSPosed/wiki/Development)
