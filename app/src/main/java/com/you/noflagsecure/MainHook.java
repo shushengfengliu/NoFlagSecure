@@ -1,5 +1,6 @@
 package com.you.noflagsecure;
 
+import android.os.Build;
 import android.view.Window;
 import android.view.WindowManager;
 
@@ -65,6 +66,10 @@ public class MainHook implements IXposedHookLoadPackage {
             return;
         }
 
+        if ("com.oplus.screenrecorder".equals(lp.packageName)) {
+            hookOplusRecorderMonitor(lp.classLoader);
+        }
+
         CFG = Config.read();
         xlog("cfg mode=" + Config.name(CFG.mode) + " slider=" + CFG.slider + " btn=" + CFG.button);
 
@@ -121,6 +126,19 @@ public class MainHook implements IXposedHookLoadPackage {
             });
         } catch (Throwable t) {
             xlog("wmg: " + t);
+        }
+
+        // 3.1 旧版本 / 厂商封装可能直接走 WindowManagerImpl.addView
+        try {
+            Class<?> wmi = Class.forName("android.view.WindowManagerImpl", false, cl);
+            XposedBridge.hookAllMethods(wmi, "addView", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam p) {
+                    stripParamArgs(p);
+                }
+            });
+        } catch (Throwable t) {
+            xlog("wmi: " + t);
         }
     }
 
@@ -449,18 +467,6 @@ public class MainHook implements IXposedHookLoadPackage {
         } catch (Throwable t) {
             xlog("ui instrumentation: " + t);
         }
-
-        try {
-            XposedBridge.hookAllMethods(android.app.Activity.class, "onResume", new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam p) {
-                    Object o = p.thisObject;
-                    if (o instanceof android.app.Activity) {
-                        ViewShot.attach((android.app.Activity) o, CFG);
-                    }
-                }
-            });
-        } catch (Throwable ignored) { }
     }
 
     /** 巡逻代际：新的一轮开始时，旧的那轮自动退出，避免重复叠加 */
@@ -609,8 +615,15 @@ public class MainHook implements IXposedHookLoadPackage {
             xlog("wms: " + t);
         }
 
+        hookScreenCapturePipeline(cl);
+        hookCaptureObservers(cl);
+        hookBlackoutPermission(cl);
+        hookVendorSecureChecks(cl);
+
         // 11. WindowState.isSecureLocked() 直接判 false
-        //     截图链路里判断"这块区域能不能截"最终会落到它身上，比改 flags 更硬
+        //     截图链路里判断"这块区域能不能截"最终会落到它身上，比改 flags 更硬。
+        //     但 Surface 创建 / relayout 阶段要保留原始 secure 判断，避免改变图层创建结果；
+        //     只在截屏查询阶段放开非保留窗口。
         try {
             Class<?> ws = Class.forName("com.android.server.wm.WindowState", false, cl);
             for (String m : new String[]{"isSecureLocked", "isSecure"}) {
@@ -620,6 +633,7 @@ public class MainHook implements IXposedHookLoadPackage {
                         protected void afterHookedMethod(MethodHookParam p) {
                             // 银行/支付宝/微信这类窗口必须原样保留，否则等于把它们也放开了
                             if (isKeptWindow(p.thisObject)) return;
+                            if (inSurfaceCreationCall()) return;
                             p.setResult(Boolean.FALSE);
                             logOnce("WindowState." + m + " -> false");
                         }
@@ -630,6 +644,211 @@ public class MainHook implements IXposedHookLoadPackage {
         } catch (Throwable t) {
             xlog("windowstate: " + t);
         }
+    }
+
+    // ---------------- system_server：截屏 / 录屏链路 ----------------
+
+    /**
+     * Hook Display / Layer 捕获参数。应用进程侧只能改 SurfaceControl 属性；
+     * 系统截屏、MediaProjection 和 screencap 最终仍会在 system_server / SurfaceFlinger
+     * 侧根据 CaptureArgs 决定是否跳过 secure 图层。这里把 secure 图层纳入捕获结果。
+     */
+    private void hookScreenCapturePipeline(ClassLoader cl) {
+        String captureClass;
+        if (Build.VERSION.SDK_INT >= 36) {
+            captureClass = "android.window.ScreenCaptureInternal";
+        } else if (Build.VERSION.SDK_INT >= 34) {
+            captureClass = "android.window.ScreenCapture";
+        } else {
+            captureClass = "android.view.SurfaceControl";
+        }
+
+        try {
+            Class<?> capture = Class.forName(captureClass, false, cl);
+            String[] methods = {
+                    "nativeCaptureDisplay", "nativeCaptureLayers",
+                    "captureDisplay", "captureLayers"
+            };
+            for (String method : methods) {
+                try {
+                    XposedBridge.hookAllMethods(capture, method, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam p) {
+                            clearSecureCaptureArgs(p.args);
+                        }
+                    });
+                } catch (Throwable ignored) { }
+            }
+            xlog("screen capture pipeline hooks installed");
+        } catch (Throwable t) {
+            xlog("screen capture pipeline: " + t);
+        }
+    }
+
+    /** 注册截屏观察器 / 录屏回调后直接吞掉，避免系统回调把 secure 状态反馈给应用。 */
+    private void hookCaptureObservers(ClassLoader cl) {
+        try {
+            Class<?> atms = Class.forName("com.android.server.wm.ActivityTaskManagerService", false, cl);
+            XposedBridge.hookAllMethods(atms, "registerScreenCaptureObserver", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam p) {
+                    p.setResult(null);
+                    logOnce("registerScreenCaptureObserver swallowed");
+                }
+            });
+        } catch (Throwable t) {
+            xlog("screen capture observer: " + t);
+        }
+
+        try {
+            Class<?> wms = Class.forName("com.android.server.wm.WindowManagerService", false, cl);
+            XposedBridge.hookAllMethods(wms, "registerScreenRecordingCallback", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam p) {
+                    p.setResult(Boolean.FALSE);
+                    logOnce("screen recording callback swallowed");
+                }
+            });
+        } catch (Throwable t) {
+            xlog("screen recording callback: " + t);
+        }
+    }
+
+    /** Android 13 及更早：把 blackout 内容捕获权限检查改走 frame buffer 读取权限。 */
+    private void hookBlackoutPermission(ClassLoader cl) {
+        if (Build.VERSION.SDK_INT >= 34) return;
+        try {
+            Class<?> ams = Class.forName("com.android.server.am.ActivityManagerService", false, cl);
+            XposedBridge.hookAllMethods(ams, "checkPermission", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam p) {
+                    if (p.args == null || p.args.length == 0) return;
+                    if ("android.permission.CAPTURE_BLACKOUT_CONTENT".equals(p.args[0])) {
+                        p.args[0] = "android.permission.READ_FRAME_BUFFER";
+                        logOnce("blackout permission -> READ_FRAME_BUFFER");
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            xlog("blackout permission: " + t);
+        }
+    }
+
+    /** 厂商 ROM 在 system_server 里的私有 secure 判断；方法不存在时静默跳过。 */
+    private void hookVendorSecureChecks(ClassLoader cl) {
+        // AOSP / 厂商共用的截图硬件缓冲：是否包含 secure 图层。
+        String bufferClass;
+        if (Build.VERSION.SDK_INT >= 36) {
+            bufferClass = "android.window.ScreenCaptureInternal$ScreenshotHardwareBuffer";
+        } else if (Build.VERSION.SDK_INT >= 34) {
+            bufferClass = "android.window.ScreenCapture$ScreenshotHardwareBuffer";
+        } else {
+            bufferClass = "android.view.SurfaceControl$ScreenshotHardwareBuffer";
+        }
+        vendorHook(cl, bufferClass, "containsSecureLayers", Boolean.FALSE);
+
+        // ColorOS / OPlus 截图硬件缓冲。
+        vendorHook(cl,
+                "com.oplus.screenshot.OplusScreenCapture$ScreenshotHardwareBuffer",
+                "containsSecureLayers", Boolean.FALSE);
+
+        // ColorOS / OPlus 长截图窗口的 secure 判断。
+        vendorHook(cl,
+                "com.android.server.wm.OplusLongshotMainWindow",
+                "hasSecure", Boolean.FALSE);
+
+        // One UI：窗口是否允许作为截屏目标。
+        vendorHook(cl,
+                "com.android.server.wm.WmScreenshotController",
+                "canBeScreenshotTarget", Boolean.TRUE);
+
+        // HyperOS：显示是否禁止被捕获。
+        vendorHook(cl,
+                "com.android.server.wm.WindowManagerServiceImpl",
+                "notAllowCaptureDisplay", Boolean.FALSE);
+    }
+
+    private void vendorHook(ClassLoader cl, String className, String method, Object result) {
+        try {
+            Class<?> cls = Class.forName(className, false, cl);
+            XposedBridge.hookAllMethods(cls, method, new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam p) {
+                    p.setResult(result);
+                    logOnce(className + "." + method + " -> " + result);
+                }
+            });
+        } catch (Throwable ignored) { }
+    }
+
+    /** OPlus 录屏进程里注册的 secure SF 事件监控；非目标 tag / listener 原样放行。 */
+    private void hookOplusRecorderMonitor(ClassLoader cl) {
+        try {
+            Class<?> monitor = Class.forName("com.oplus.display.OplusInfoMonitor", false, cl);
+            XposedBridge.hookAllMethods(monitor, "registerSfEvent", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam p) {
+                    if (p.args == null || p.args.length < 3 || p.args[0] == null || p.args[2] == null) return;
+                    Object listener = p.args[0];
+                    Object tag = p.args[2];
+                    if ("com.oplus.screenrecordersecure".equals(String.valueOf(tag))
+                            && listener.getClass().getName().startsWith("com.oplus.screenrecorder.")) {
+                        p.setResult(null);
+                        logOnce("OPlus recorder secure monitor swallowed");
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            xlog("oplus recorder monitor: " + t);
+        }
+    }
+
+    private static void clearSecureCaptureArgs(Object[] args) {
+        if (args == null) return;
+        for (Object arg : args) {
+            if (arg == null) continue;
+            if (!arg.getClass().getName().contains("CaptureArgs")) continue;
+            try {
+                if (Build.VERSION.SDK_INT >= 36) {
+                    Field f = findField(arg.getClass(), "mSecureContentPolicy");
+                    if (f != null) {
+                        f.setAccessible(true);
+                        f.setInt(arg, 1); // SECURE_CONTENT_POLICY_ALLOW
+                        logOnce("CaptureArgs.mSecureContentPolicy=ALLOW");
+                    }
+                } else {
+                    Field f = findField(arg.getClass(), "mCaptureSecureLayers");
+                    if (f != null) {
+                        f.setAccessible(true);
+                        f.setBoolean(arg, true);
+                        logOnce("CaptureArgs.mCaptureSecureLayers=true");
+                    }
+                }
+            } catch (Throwable ignored) { }
+        }
+    }
+
+    private static Field findField(Class<?> cls, String name) {
+        for (Class<?> c = cls; c != null; c = c.getSuperclass()) {
+            try {
+                return c.getDeclaredField(name);
+            } catch (Throwable ignored) { }
+        }
+        return null;
+    }
+
+    /** 识别 Surface 创建调用栈；这些阶段不覆盖原始 secure 判断。 */
+    private static boolean inSurfaceCreationCall() {
+        StackTraceElement[] stack = Thread.currentThread().getStackTrace();
+        for (StackTraceElement element : stack) {
+            String method = element.getMethodName();
+            if (method == null) continue;
+            if (method.equals("setInitialSurfaceControlProperties")
+                    || method.equals("createSurfaceLocked")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** 参数里如果带 WindowState，就把它的 mAttrs.flags 里的 SECURE 位清掉 */
